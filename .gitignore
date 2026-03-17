@@ -1,0 +1,20 @@
+# Virtual Environments
+.venv/
+env/
+
+# Python Cache
+__pycache__/
+*.pyc
+
+# PyInstaller Build Files
+build/
+dist/
+*.spec
+
+#IDE
+.idea
+
+# Test Data & Archives
+*.pxc
+*.mp4
+*.exe
