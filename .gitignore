@@ -18,3 +18,7 @@ dist/
 *.pxc
 *.mp4
 *.exe
+testDir/
+testDir2/
+.pytest_cache/
+pixelcrypt.egg-info/

@@ -70,4 +70,4 @@ class GrayQOI:
                     output.append(val)
                     prev = val
 
-        return bytes(output)
+        return bytes(output[:expected_size])

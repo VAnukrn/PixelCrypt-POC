@@ -2,11 +2,12 @@ from setuptools import setup, find_packages
 
 setup(
     name="pixelcrypt",
-    version="1.0.1",
+    version="2.0.0",
     author="VAnukrn",
-    packages=find_packages(),
+    packages=find_packages(include=["pixelcrypt", "pixelcrypt.*"]),
     install_requires=[
         "numpy",
+        "zstandard",
     ],
     entry_points={
         'console_scripts': [
