@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: MIT
+
+import os
+import struct
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from pixelcrypt.core import PixelCryptStream
+
+
+def run_cli(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "pixelcrypt.cli", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_pack_and_unpack_file_default_names(tmp_path: Path):
+    src = tmp_path / "resume.pdf"
+    payload = b"%PDF-1.4\n" + bytes((i * 10) % 256 for i in range(4096))
+    src.write_bytes(payload)
+
+    res_pack = run_cli(tmp_path, "pack", "resume.pdf")
+    assert res_pack.returncode == 0, res_pack.stderr
+    archive = tmp_path / "resume.pxc"
+    assert archive.is_file()
+
+    src.unlink()
+    res_unpack = run_cli(tmp_path, "unpack", "resume.pxc")
+    assert res_unpack.returncode == 0, res_unpack.stderr
+    restored = tmp_path / "resume.pdf"
+    assert restored.is_file()
+    assert restored.read_bytes() == payload
+
+
+def test_pack_output_without_extension_and_unpack_with_custom_stem(tmp_path: Path):
+    src = tmp_path / "report.doc"
+    payload = b"Report body " * 200
+    src.write_bytes(payload)
+
+    res_pack = run_cli(tmp_path, "pack", "report.doc", "final")
+    assert res_pack.returncode == 0, res_pack.stderr
+    assert (tmp_path / "final.pxc").is_file()
+
+    res_unpack = run_cli(tmp_path, "unpack", "final.pxc", "neha-resume")
+    assert res_unpack.returncode == 0, res_unpack.stderr
+    restored = tmp_path / "neha-resume.doc"
+    assert restored.is_file()
+    assert restored.read_bytes() == payload
+
+
+def test_pack_explicit_pxc_and_reject_unsupported_extension(tmp_path: Path):
+    src = tmp_path / "dom.doc"
+    src.write_bytes(b"hello world")
+
+    res_ok = run_cli(tmp_path, "pack", "dom.doc", "dom2.pxc")
+    assert res_ok.returncode == 0, res_ok.stderr
+    assert (tmp_path / "dom2.pxc").is_file()
+
+    res_bad = run_cli(tmp_path, "pack", "dom.doc", "dom2.pdf")
+    assert res_bad.returncode != 0
+    assert "unsupported file extension" in res_bad.stderr.lower()
+    assert not (tmp_path / "dom2.pdf").exists()
+
+
+def test_pack_and_unpack_folder_default_and_custom_name(tmp_path: Path):
+    folder = tmp_path / "dir1"
+    (folder / "nested").mkdir(parents=True)
+    (folder / "a.txt").write_text("alpha", encoding="utf-8")
+    (folder / "nested" / "b.bin").write_bytes(bytes(range(256)) * 4)
+
+    res_pack = run_cli(tmp_path, "pack", "dir1")
+    assert res_pack.returncode == 0, res_pack.stderr
+    archive = tmp_path / "dir1.pxc"
+    assert archive.is_file()
+
+    # Remove original and unpack with default name -> dir1/a.txt (not dir1/dir1/a.txt)
+    (folder / "nested" / "b.bin").unlink()
+    (folder / "nested").rmdir()
+    (folder / "a.txt").unlink()
+    folder.rmdir()
+
+    res_unpack = run_cli(tmp_path, "unpack", "dir1.pxc")
+    assert res_unpack.returncode == 0, res_unpack.stderr
+    assert (tmp_path / "dir1" / "a.txt").read_text(encoding="utf-8") == "alpha"
+    assert (tmp_path / "dir1" / "nested" / "b.bin").read_bytes() == bytes(range(256)) * 4
+    assert not (tmp_path / "dir1" / "dir1").exists()
+
+    # Unpack into custom folder name -> custom_dir/a.txt
+    res_unpack_custom = run_cli(tmp_path, "unpack", "dir1.pxc", "custom_dir")
+    assert res_unpack_custom.returncode == 0, res_unpack_custom.stderr
+    assert (tmp_path / "custom_dir" / "a.txt").read_text(encoding="utf-8") == "alpha"
+    assert (tmp_path / "custom_dir" / "nested" / "b.bin").read_bytes() == bytes(range(256)) * 4
+
+
+def test_subdir_paths_extensionless_and_tar_file(tmp_path: Path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+
+    # Subdirectory file saved next to input
+    sub_file = docs / "notes.txt"
+    sub_file.write_text("sub notes", encoding="utf-8")
+    res_pack = run_cli(tmp_path, "pack", "docs/notes.txt")
+    assert res_pack.returncode == 0, res_pack.stderr
+    assert (docs / "notes.pxc").is_file()
+    sub_file.unlink()
+    res_unpack = run_cli(tmp_path, "unpack", "docs/notes.pxc")
+    assert res_unpack.returncode == 0, res_unpack.stderr
+    assert (docs / "notes.txt").read_text(encoding="utf-8") == "sub notes"
+
+    # Extensionless file
+    noext = tmp_path / "Makefile"
+    noext.write_text("all:\n\techo hi\n", encoding="utf-8")
+    assert run_cli(tmp_path, "pack", "Makefile").returncode == 0
+    assert (tmp_path / "Makefile.pxc").is_file()
+    noext.unlink()
+    assert run_cli(tmp_path, "unpack", "Makefile.pxc").returncode == 0
+    assert (tmp_path / "Makefile").read_text(encoding="utf-8") == "all:\n\techo hi\n"
+
+    # Single .tar file should restore as a .tar file, not auto-extract
+    inner = tmp_path / "inner.txt"
+    inner.write_text("tar payload", encoding="utf-8")
+    tar_file = tmp_path / "backup.tar"
+    with tarfile.open(tar_file, "w") as tar:
+        tar.add(inner, arcname="inner.txt")
+    orig_tar_bytes = tar_file.read_bytes()
+
+    assert run_cli(tmp_path, "pack", "backup.tar").returncode == 0
+    tar_file.unlink()
+    assert run_cli(tmp_path, "unpack", "backup.pxc").returncode == 0
+    assert (tmp_path / "backup.tar").is_file()
+    assert (tmp_path / "backup.tar").read_bytes() == orig_tar_bytes
+
+
+def test_unpack_explicit_extension_on_file(tmp_path: Path):
+    src = tmp_path / "resume.pdf"
+    src.write_bytes(b"pdf-bytes")
+    assert run_cli(tmp_path, "pack", "resume.pdf").returncode == 0
+
+    res = run_cli(tmp_path, "unpack", "resume.pxc", "custom.txt")
+    assert res.returncode == 0, res.stderr
+    assert (tmp_path / "custom.txt").read_bytes() == b"pdf-bytes"
+
+
+def test_backward_compatibility_v1_archive(tmp_path: Path):
+    stream = PixelCryptStream()
+    v1_archive = tmp_path / "legacy.pxc"
+    raw_data = b"Legacy PXC1.0.1 content"
+
+    # Build a valid PXC1.0.1 file with STRAT_RAW
+    with open(v1_archive, "wb") as f:
+        f.write(PixelCryptStream.MAGIC_V1)
+        f.write(struct.pack("B", PixelCryptStream.STRAT_RAW))
+        f.write(struct.pack("<I", len(raw_data)))
+        f.write(struct.pack("<I", len(raw_data)))
+        f.write(raw_data)
+
+    out_path = stream.unpack_smart(str(v1_archive), str(tmp_path / "restored.txt"))
+    assert Path(out_path).read_bytes() == raw_data
+
+
+def test_core_grid_pixel_compression_preserved(tmp_path: Path):
+    # Structured arithmetic jumps should still select PXC_LINEAR or PXC_HILBERT
+    data = bytes((i * 10) % 256 for i in range(4096))
+    src = tmp_path / "pattern.bin"
+    src.write_bytes(data)
+
+    stream = PixelCryptStream()
+    pxc = tmp_path / "pattern.pxc"
+    stream.pack_smart(str(src), str(pxc))
+
+    with open(pxc, "rb") as f:
+        magic = f.read(8)
+        assert magic == PixelCryptStream.MAGIC
+        _, ext_len = struct.unpack("BB", f.read(2))
+        f.read(ext_len)
+        flag = f.read(1)[0]
+        assert flag in (PixelCryptStream.STRAT_PXC_LINEAR, PixelCryptStream.STRAT_PXC_HILBERT)
+
+    restored = tmp_path / "pattern_out"
+    out_path = stream.unpack_smart(str(pxc), str(restored))
+    assert out_path.endswith(".bin")
+    assert Path(out_path).read_bytes() == data
