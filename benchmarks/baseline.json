@@ -98,6 +98,13 @@
       "zip_bytes": 900560,
       "pxc_ratio": 5.3515,
       "zip_ratio": 3.8394
+    },
+    "random_header_compressible_body": {
+      "orig_bytes": 1048576,
+      "pxc_bytes": 4583,
+      "zip_bytes": 8487,
+      "pxc_ratio": 228.7969,
+      "zip_ratio": 123.5508
     }
   }
 }

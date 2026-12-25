@@ -219,3 +219,66 @@ def test_gray_qoi_long_runs_u16_and_u32():
     assert len(encoded) < 300
     assert GrayQOI.decode(encoded, len(payload)) == payload
 
+
+def _read_first_chunk_flag(pxc_path: Path) -> int:
+    with open(pxc_path, "rb") as f:
+        f.read(len(PixelCryptStream.MAGIC))
+        _, ext_len = struct.unpack("BB", f.read(2))
+        f.read(ext_len)
+        return f.read(1)[0]
+
+
+def test_full_chunk_entropy_random_header_compressible_body(tmp_path: Path):
+    import random
+
+    # First 4 KB random (> 7.85 entropy), remaining 1020 KB structured increments
+    payload = random.Random(777).randbytes(4096) + bytes((i * 10) % 256 for i in range(1024 * 1024 - 4096))
+    src = tmp_path / "hdr_body.bin"
+    pxc = tmp_path / "hdr_body.pxc"
+    src.write_bytes(payload)
+
+    stream = PixelCryptStream()
+    stream.pack_smart(str(src), str(pxc))
+
+    assert _read_first_chunk_flag(pxc) != PixelCryptStream.STRAT_RAW
+    assert pxc.stat().st_size < len(payload) // 50
+
+    src.unlink()
+    restored = stream.unpack_smart(str(pxc))
+    assert Path(restored).read_bytes() == payload
+
+
+def test_high_entropy_short_circuits_to_raw(tmp_path: Path):
+    import random
+
+    payload = random.Random(123).randbytes(256 * 1024)
+    src = tmp_path / "rand.bin"
+    pxc = tmp_path / "rand.pxc"
+    src.write_bytes(payload)
+
+    stream = PixelCryptStream()
+    stream.pack_smart(str(src), str(pxc))
+    assert _read_first_chunk_flag(pxc) == PixelCryptStream.STRAT_RAW
+
+    src.unlink()
+    assert Path(stream.unpack_smart(str(pxc))).read_bytes() == payload
+
+
+def test_partial_random_chunk_with_12pct_zeros_still_compresses(tmp_path: Path):
+    import random
+
+    rand_part = random.Random(456).randbytes(224 * 1024)
+    zero_part = b"\x00" * (32 * 1024)
+    payload = rand_part + zero_part  # 87.5% random, 12.5% zeros -> entropy < 7.85
+    src = tmp_path / "partial.bin"
+    pxc = tmp_path / "partial.pxc"
+    src.write_bytes(payload)
+
+    stream = PixelCryptStream()
+    stream.pack_smart(str(src), str(pxc))
+    assert _read_first_chunk_flag(pxc) != PixelCryptStream.STRAT_RAW
+    assert pxc.stat().st_size < len(rand_part) + 2048
+
+    src.unlink()
+    assert Path(stream.unpack_smart(str(pxc))).read_bytes() == payload
+

@@ -9,6 +9,7 @@ import math
 import tarfile
 import tempfile
 import zlib
+import numpy as np
 from .filters import DataFilters
 from .qoi import GrayQOI
 from .mappings import HilbertMapper
@@ -88,24 +89,21 @@ class PixelCryptStream:
 
         return resolved, magic, is_dir, orig_ext
 
-    def _calculate_entropy(self, data: bytes) -> float:
-        if not data: return 0.0
-        sample = data[:2048]
-        total = len(sample)
-        counts = [0] * 256
-        for byte in sample: counts[byte] += 1
-
-        entropy = 0.0
-        for count in counts:
-            if count == 0: continue
-            p = count / total
-            entropy -= p * math.log2(p)
-        return entropy
+    @staticmethod
+    def _calculate_entropy(data: bytes) -> float:
+        if not data:
+            return 0.0
+        arr = np.frombuffer(data, dtype=np.uint8)
+        counts = np.bincount(arr, minlength=256)
+        nonzero = counts[counts > 0]
+        probs = nonzero / arr.size
+        return float(-np.sum(probs * np.log2(probs)))
 
     @staticmethod
-    def _encode_pixel_candidate(raw_bytes: bytes, stride: int = 1) -> bytes:
+    def _encode_pixel_candidate(raw_bytes: bytes, stride: int = 1, delta: bytes = None) -> bytes:
         """Apply stride-delta -> GrayQOI -> optional zlib entropy pass."""
-        delta = DataFilters.delta_encode(raw_bytes, stride=stride)
+        if delta is None:
+            delta = DataFilters.delta_encode(raw_bytes, stride=stride)
         qoi_tokens = GrayQOI.encode(delta)
         compressed_tokens = zlib.compress(qoi_tokens, level=6)
         if len(compressed_tokens) < len(qoi_tokens):
@@ -142,14 +140,15 @@ class PixelCryptStream:
 
                 orig_size = len(chunk)
                 entropy = self._calculate_entropy(chunk)
+                best_stride = DataFilters.choose_best_stride(chunk)
+                linear_delta = DataFilters.delta_encode(chunk, stride=best_stride)
 
-                if entropy > 7.5 and self._calculate_entropy(DataFilters.delta_encode(chunk[:2048])) > 7.2:
+                if entropy > 7.85 and self._calculate_entropy(linear_delta) > 7.85:
                     best_data = chunk
                     flag = self.STRAT_RAW
                 else:
                     # Candidate 1: PXC Linear (Stride-Delta + GrayQOI + optional entropy pass)
-                    best_stride = DataFilters.choose_best_stride(chunk)
-                    cand_linear = self._encode_pixel_candidate(chunk, stride=best_stride)
+                    cand_linear = self._encode_pixel_candidate(chunk, stride=best_stride, delta=linear_delta)
 
                     # Candidate 2: PXC Hilbert (2D Hilbert curve BEFORE Delta + GrayQOI + optional entropy pass)
                     mapped = HilbertMapper.apply(chunk)

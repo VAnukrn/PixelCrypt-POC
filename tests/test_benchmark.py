@@ -36,6 +36,10 @@ def test_benchmark_vs_zip_ratios_and_no_regression():
     assert by_name["small_config_json"]["orig_bytes"] < 65536
     assert by_name["large_project_folder"]["orig_bytes"] > 2 * 1024 * 1024
 
+    # Full-chunk entropy should compress a 1 MB chunk with a 4 KB random header + compressible body
+    assert by_name["random_header_compressible_body"]["pxc_ratio"] > 50.0
+    assert "RAW" not in by_name["random_header_compressible_body"]["strategies"]
+
     # Enforce zero compression-ratio regression against saved baseline
     if BASELINE_PATH.is_file():
         baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))

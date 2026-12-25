@@ -191,6 +191,13 @@ def build_datasets(work_dir: Path) -> list[dict]:
     (proj_dir / "assets" / "sparse_index.bin").write_bytes(chunk_sparse[: 256 * 1024])
     datasets.append({"name": "large_project_folder", "path": proj_dir, "is_dir": True})
 
+    # 15. 1 MB chunk with a 4 KB high-entropy header + 1020 KB structured body
+    rand_hdr_path = work_dir / "random_header_body.bin"
+    rand_header = random.Random(777).randbytes(4096)
+    struct_body = bytes((i * 10) % 256 for i in range(1024 * 1024 - 4096))
+    rand_hdr_path.write_bytes(rand_header + struct_body)
+    datasets.append({"name": "random_header_compressible_body", "path": rand_hdr_path, "is_dir": False})
+
     fixed_ts = 1735128000  # Fixed deterministic mtime so tar headers don't vary across runs
     for ds in datasets:
         if ds["is_dir"]:
@@ -404,7 +411,7 @@ def compare_against_baseline(results: list[dict], baseline: dict) -> tuple[list[
 
 def print_report(results: list[dict]):
     header = (
-        f"{'Dataset':<22} | {'Orig KB':>8} | {'ZIP Ratio':>9} | {'PXC Ratio':>9} | "
+        f"{'Dataset':<32} | {'Orig KB':>8} | {'ZIP Ratio':>9} | {'PXC Ratio':>9} | "
         f"{'vs ZIP':>8} | {'Strategies':<20} | {'Time (PXC/ZIP)':>14}"
     )
     print(header)
@@ -416,7 +423,7 @@ def print_report(results: list[dict]):
         zip_total = r["zip_pack_sec"] + r["zip_unpack_sec"]
         strat_str = ",".join(r["strategies"])
         print(
-            f"{r['name']:<22} | {orig_kb:>8.1f} | {r['zip_ratio']:>8.2f}x | {r['pxc_ratio']:>8.2f}x | "
+            f"{r['name']:<32} | {orig_kb:>8.1f} | {r['zip_ratio']:>8.2f}x | {r['pxc_ratio']:>8.2f}x | "
             f"{diff_pct:>+7.1f}% | {strat_str:<20} | {pxc_total:>5.2f}s / {zip_total:>4.2f}s"
         )
 
