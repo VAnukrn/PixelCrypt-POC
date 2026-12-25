@@ -2,9 +2,10 @@
 .venv/
 env/
 
-# Python Cache
+# Python Cache & Packaging
 __pycache__/
 *.pyc
+*.egg-info/
 
 # PyInstaller Build Files
 build/
@@ -18,3 +19,4 @@ dist/
 *.pxc
 *.mp4
 *.exe
+*.temp.tar

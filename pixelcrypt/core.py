@@ -8,6 +8,7 @@ import lzma
 import math
 import tarfile
 import tempfile
+import zlib
 from .filters import DataFilters
 from .qoi import GrayQOI
 from .mappings import HilbertMapper
@@ -101,6 +102,28 @@ class PixelCryptStream:
             entropy -= p * math.log2(p)
         return entropy
 
+    @staticmethod
+    def _encode_pixel_candidate(raw_bytes: bytes, stride: int = 1) -> bytes:
+        """Apply stride-delta -> GrayQOI -> optional zlib entropy pass."""
+        delta = DataFilters.delta_encode(raw_bytes, stride=stride)
+        qoi_tokens = GrayQOI.encode(delta)
+        compressed_tokens = zlib.compress(qoi_tokens, level=6)
+        if len(compressed_tokens) < len(qoi_tokens):
+            subflag = (stride & 0x0F) | 0x10
+            return bytes((subflag,)) + compressed_tokens
+        subflag = stride & 0x0F
+        return bytes((subflag,)) + qoi_tokens
+
+    @staticmethod
+    def _decode_pixel_candidate(chunk_data: bytes, expected_size: int) -> bytes:
+        """Reverse optional zlib entropy pass -> GrayQOI -> stride-delta."""
+        subflag = chunk_data[0]
+        stride = max(1, subflag & 0x0F)
+        is_entropy_coded = bool(subflag & 0x10)
+        tokens = zlib.decompress(chunk_data[1:]) if is_entropy_coded else chunk_data[1:]
+        decoded = GrayQOI.decode(tokens, expected_size)
+        return DataFilters.delta_decode(decoded, stride=stride)
+
     def compress_file(self, input_path, output_path, is_dir=False, orig_ext=None):
         if orig_ext is None:
             orig_ext = "" if is_dir else os.path.splitext(input_path)[1]
@@ -120,25 +143,23 @@ class PixelCryptStream:
                 orig_size = len(chunk)
                 entropy = self._calculate_entropy(chunk)
 
-                if entropy > 7.5:
+                if entropy > 7.5 and self._calculate_entropy(DataFilters.delta_encode(chunk[:2048])) > 7.2:
                     best_data = chunk
                     flag = self.STRAT_RAW
                 else:
-                    delta = DataFilters.delta_encode(chunk)
+                    # Candidate 1: PXC Linear (Stride-Delta + GrayQOI + optional entropy pass)
+                    best_stride = DataFilters.choose_best_stride(chunk)
+                    cand_linear = self._encode_pixel_candidate(chunk, stride=best_stride)
 
-                    # Candidate 1: PXC Linear
-                    cand_linear = GrayQOI.encode(delta)
+                    # Candidate 2: PXC Hilbert (2D Hilbert curve BEFORE Delta + GrayQOI + optional entropy pass)
+                    mapped = HilbertMapper.apply(chunk)
+                    hilbert_stride = DataFilters.choose_best_stride(mapped)
+                    cand_hilbert = self._encode_pixel_candidate(mapped, stride=hilbert_stride)
 
-                    # Candidate 2: PXC Hilbert (Only on small chunks)
-                    cand_hilbert = None
-                    if orig_size < 65536 or entropy < 4.0:
-                        mapped = HilbertMapper.apply(delta)
-                        cand_hilbert = GrayQOI.encode(mapped)
-
-                    # Candidate 3: LZMA
+                    # Candidate 3: LZMA fallback
                     cand_lzma = lzma.compress(chunk, preset=1)
 
-                    # Pick Winner
+                    # Pick Winner (prefer grid/pixel strategies on ties)
                     best_data = chunk
                     flag = self.STRAT_RAW
 
@@ -146,11 +167,11 @@ class PixelCryptStream:
                         best_data = cand_lzma
                         flag = self.STRAT_LZMA
 
-                    if len(cand_linear) < len(best_data):
+                    if len(cand_linear) <= len(best_data):
                         best_data = cand_linear
                         flag = self.STRAT_PXC_LINEAR
 
-                    if cand_hilbert and len(cand_hilbert) < len(best_data):
+                    if len(cand_hilbert) <= len(best_data):
                         best_data = cand_hilbert
                         flag = self.STRAT_PXC_HILBERT
 
@@ -184,16 +205,11 @@ class PixelCryptStream:
                 chunk_data = fin.read(comp_size)
 
                 if flag == self.STRAT_PXC_LINEAR:
-                    decoded = GrayQOI.decode(chunk_data, orig_size)
-                    output_chunk = DataFilters.delta_decode(decoded)
+                    output_chunk = self._decode_pixel_candidate(chunk_data, orig_size)
 
                 elif flag == self.STRAT_PXC_HILBERT:
-                    # Hilbert pads data to square, so we decode a larger buffer
-                    padded_size = 2 ** math.ceil(math.log2(math.sqrt(orig_size)))
-                    padded_size *= padded_size
-                    decoded_padded = GrayQOI.decode(chunk_data, padded_size)
-                    unmapped = HilbertMapper.undo(decoded_padded, orig_size)
-                    output_chunk = DataFilters.delta_decode(unmapped)
+                    unfiltered = self._decode_pixel_candidate(chunk_data, orig_size)
+                    output_chunk = HilbertMapper.undo(unfiltered, orig_size)
 
                 elif flag == self.STRAT_LZMA:
                     output_chunk = lzma.decompress(chunk_data)
@@ -212,7 +228,10 @@ class PixelCryptStream:
                 target_path = os.path.abspath(os.path.join(abs_dest, member.name))
                 if os.path.commonpath([abs_dest, target_path]) != abs_dest:
                     raise ValueError(f"Unsafe path in archive: '{member.name}'")
-            tar.extractall(path=abs_dest)
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(path=abs_dest, filter="data")
+            else:
+                tar.extractall(path=abs_dest)
 
     # --- FOLDER SUPPORT ---
     def pack_smart(self, input_path, output_path=None) -> str:

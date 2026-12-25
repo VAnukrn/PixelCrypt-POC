@@ -1,0 +1,103 @@
+{
+  "metric": "compression_ratio",
+  "datasets": {
+    "structured_jumps": {
+      "orig_bytes": 524288,
+      "pxc_bytes": 31,
+      "zip_bytes": 2112,
+      "pxc_ratio": 16912.5161,
+      "zip_ratio": 248.2424
+    },
+    "gradient_2d": {
+      "orig_bytes": 262144,
+      "pxc_bytes": 89,
+      "zip_bytes": 2578,
+      "pxc_ratio": 2945.4382,
+      "zip_ratio": 101.685
+    },
+    "sparse_zeros": {
+      "orig_bytes": 1048576,
+      "pxc_bytes": 983,
+      "zip_bytes": 2153,
+      "pxc_ratio": 1066.7101,
+      "zip_ratio": 487.0302
+    },
+    "text_code": {
+      "orig_bytes": 524288,
+      "pxc_bytes": 378,
+      "zip_bytes": 2321,
+      "pxc_ratio": 1387.0053,
+      "zip_ratio": 225.8888
+    },
+    "multibyte_structs": {
+      "orig_bytes": 524288,
+      "pxc_bytes": 5154,
+      "zip_bytes": 367398,
+      "pxc_ratio": 101.7245,
+      "zip_ratio": 1.427
+    },
+    "high_entropy": {
+      "orig_bytes": 524288,
+      "pxc_bytes": 524311,
+      "zip_bytes": 524578,
+      "pxc_ratio": 1.0,
+      "zip_ratio": 0.9994
+    },
+    "mixed_folder": {
+      "orig_bytes": 786432,
+      "pxc_bytes": 133071,
+      "zip_bytes": 134087,
+      "pxc_ratio": 5.9099,
+      "zip_ratio": 5.8651
+    },
+    "small_config_json": {
+      "orig_bytes": 3637,
+      "pxc_bytes": 524,
+      "zip_bytes": 639,
+      "pxc_ratio": 6.9408,
+      "zip_ratio": 5.6917
+    },
+    "small_sensor_wave": {
+      "orig_bytes": 32768,
+      "pxc_bytes": 12318,
+      "zip_bytes": 19368,
+      "pxc_ratio": 2.6602,
+      "zip_ratio": 1.6919
+    },
+    "small_csv_export": {
+      "orig_bytes": 46118,
+      "pxc_bytes": 7391,
+      "zip_bytes": 9171,
+      "pxc_ratio": 6.2398,
+      "zip_ratio": 5.0287
+    },
+    "large_app_logs": {
+      "orig_bytes": 3145728,
+      "pxc_bytes": 188925,
+      "zip_bytes": 359275,
+      "pxc_ratio": 16.6507,
+      "zip_ratio": 8.7558
+    },
+    "large_audio_pcm": {
+      "orig_bytes": 2621440,
+      "pxc_bytes": 126493,
+      "zip_bytes": 601841,
+      "pxc_ratio": 20.724,
+      "zip_ratio": 4.3557
+    },
+    "large_mixed_assets": {
+      "orig_bytes": 3145728,
+      "pxc_bytes": 1050013,
+      "zip_bytes": 1056228,
+      "pxc_ratio": 2.9959,
+      "zip_ratio": 2.9783
+    },
+    "large_project_folder": {
+      "orig_bytes": 3457627,
+      "pxc_bytes": 646106,
+      "zip_bytes": 900560,
+      "pxc_ratio": 5.3515,
+      "zip_ratio": 3.8394
+    }
+  }
+}

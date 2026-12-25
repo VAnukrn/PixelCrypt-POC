@@ -187,3 +187,35 @@ def test_core_grid_pixel_compression_preserved(tmp_path: Path):
     out_path = stream.unpack_smart(str(pxc), str(restored))
     assert out_path.endswith(".bin")
     assert Path(out_path).read_bytes() == data
+
+
+def test_hilbert_mapper_above_64kb_and_exact_length():
+    from pixelcrypt.mappings import HilbertMapper
+
+    # Non-square size > 64 KB exercises side=512 without zero-padding output
+    data = bytes((i * 17 + (i // 512)) % 256 for i in range(100_000))
+    mapped = HilbertMapper.apply(data)
+    assert len(mapped) == len(data)
+    assert mapped != data  # Must actually reorder instead of falling back to linear
+    assert HilbertMapper.undo(mapped, len(data)) == data
+
+
+def test_data_filters_strides_with_remainder():
+    from pixelcrypt.filters import DataFilters
+
+    for stride in (1, 2, 4, 8):
+        # Include length not divisible by stride to test trailing remainder handling
+        data = bytes((i * 13 + (i % stride) * 31) % 256 for i in range(259))
+        encoded = DataFilters.delta_encode(data, stride=stride)
+        assert DataFilters.delta_decode(encoded, stride=stride) == data
+
+
+def test_gray_qoi_long_runs_u16_and_u32():
+    from pixelcrypt.qoi import GrayQOI
+
+    # > 64 identical bytes (u16 run) and > 65536 identical bytes (u32 run)
+    payload = (b"\x0a" * 500) + (b"\x00" * 70_000) + bytes(range(256))
+    encoded = GrayQOI.encode(payload)
+    assert len(encoded) < 300
+    assert GrayQOI.decode(encoded, len(payload)) == payload
+

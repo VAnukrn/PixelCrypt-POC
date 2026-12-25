@@ -3,60 +3,74 @@
 
 import numpy as np
 
+
 class HilbertMapper:
-    @staticmethod
-    def apply(data: bytes) -> bytes:
-        n = len(data)
+    _INDEX_CACHE: dict[int, np.ndarray] = {}
+
+    @classmethod
+    def _next_power_of_two_side(cls, n: int) -> int:
         side = 1
         while side * side < n:
             side *= 2
+        return side
 
-        N = side * side
+    @classmethod
+    def _hilbert_order_for_length(cls, n: int) -> np.ndarray:
+        side = cls._next_power_of_two_side(n)
+        indices = cls._generate_indices(side)
+        if n < side * side:
+            return indices[indices < n]
+        return indices
+
+    @classmethod
+    def apply(cls, data: bytes) -> bytes:
+        n = len(data)
+        if n <= 1:
+            return data
         arr = np.frombuffer(data, dtype=np.uint8)
-        if len(arr) < N:
-            arr = np.pad(arr, (0, N - len(arr)), 'constant')
+        order = cls._hilbert_order_for_length(n)
+        return arr[order].tobytes()
 
-        indices = HilbertMapper._generate_indices(side)
-        return arr[indices].tobytes()
+    @classmethod
+    def undo(cls, data: bytes, original_len: int) -> bytes:
+        if original_len <= 1:
+            return data[:original_len]
+        arr = np.frombuffer(data, dtype=np.uint8)[:original_len]
+        order = cls._hilbert_order_for_length(original_len)
+        output = np.empty(original_len, dtype=np.uint8)
+        output[order] = arr
+        return output.tobytes()
 
-    @staticmethod
-    def undo(data: bytes, original_len: int) -> bytes:
-        arr = np.frombuffer(data, dtype=np.uint8)
-        side = int(np.sqrt(len(arr)))
-        indices = HilbertMapper._generate_indices(side)
+    @classmethod
+    def _generate_indices(cls, side: int) -> np.ndarray:
+        cached = cls._INDEX_CACHE.get(side)
+        if cached is not None:
+            return cached
 
-        output = np.zeros_like(arr)
-        output[indices] = arr
-        return output[:original_len].tobytes()
-
-    @staticmethod
-    def _generate_indices(side):
         n = side * side
-        if side > 256:
-            return np.arange(n)  # Fallback to linear for massive grids to save RAM
+        d = np.arange(n, dtype=np.int32)
+        x = np.zeros(n, dtype=np.int32)
+        y = np.zeros(n, dtype=np.int32)
+        t = d.copy()
+        s = 1
 
-        indices = np.zeros(n, dtype=int)
+        while s < side:
+            rx = (t >> 1) & 1
+            ry = (t ^ rx) & 1
 
-        def rot(n, x, y, rx, ry):
-            if ry == 0:
-                if rx == 1:
-                    x = n - 1 - x
-                    y = n - 1 - y
-                return y, x
-            return x, y
+            mask0 = ry == 0
+            mask1 = mask0 & (rx == 1)
+            x_rot = np.where(mask1, s - 1 - x, x)
+            y_rot = np.where(mask1, s - 1 - y, y)
+            x = np.where(mask0, y_rot, x)
+            y = np.where(mask0, x_rot, y)
 
-        for d in range(n):
-            t = d
-            x = y = 0
-            s = 1
-            while s < side:
-                rx = 1 & (t // 2)
-                ry = 1 & (t ^ rx)
-                x, y = rot(s, x, y, rx, ry)
-                x += s * rx
-                y += s * ry
-                t //= 4
-                s *= 2
-            indices[d] = y * side + x
+            x += s * rx
+            y += s * ry
+            t >>= 2
+            s <<= 1
 
+        indices = y * side + x
+        if side <= 1024:
+            cls._INDEX_CACHE[side] = indices
         return indices
