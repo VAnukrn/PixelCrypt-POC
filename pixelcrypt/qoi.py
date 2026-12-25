@@ -94,22 +94,38 @@ class GrayQOI:
                 count = (tag & 0x3F) + 1
                 output.extend(bytes((prev,)) * count)
             elif tag == cls.TAG_LITERAL:
-                if i < n_stream:
-                    val = stream[i]
-                    i += 1
-                    output.append(val)
-                    prev = val
+                if i >= n_stream:
+                    raise ValueError("Truncated GrayQOI literal pixel.")
+                val = stream[i]
+                i += 1
+                output.append(val)
+                prev = val
             elif tag == cls.TAG_RUN_U16:
-                if i + 2 <= n_stream:
-                    count = int.from_bytes(stream[i : i + 2], "little")
-                    i += 2
-                    output.extend(bytes((prev,)) * count)
+                if i + 2 > n_stream:
+                    raise ValueError("Truncated GrayQOI u16 run.")
+                count = int.from_bytes(stream[i : i + 2], "little")
+                i += 2
+                output.extend(bytes((prev,)) * count)
             elif tag == cls.TAG_RUN_U32:
-                if i + 4 <= n_stream:
-                    count = int.from_bytes(stream[i : i + 4], "little")
-                    i += 4
-                    output.extend(bytes((prev,)) * count)
+                if i + 4 > n_stream:
+                    raise ValueError("Truncated GrayQOI u32 run.")
+                count = int.from_bytes(stream[i : i + 4], "little")
+                i += 4
+                output.extend(bytes((prev,)) * count)
+            else:
+                raise ValueError(f"Invalid GrayQOI opcode: 0x{tag:02X}")
 
-        if len(output) > expected_size:
-            del output[expected_size:]
+            if len(output) > expected_size:
+                raise ValueError(
+                    f"GrayQOI decoded size overflow: expected {expected_size} bytes, got {len(output)}."
+                )
+
+        if len(output) != expected_size:
+            raise ValueError(
+                f"GrayQOI decoded size mismatch: expected {expected_size} bytes, got {len(output)}."
+            )
+        if i != n_stream:
+            raise ValueError(
+                f"GrayQOI stream has {n_stream - i} unexpected trailing bytes."
+            )
         return bytes(output)

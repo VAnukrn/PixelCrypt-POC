@@ -148,21 +148,13 @@ def test_unpack_explicit_extension_on_file(tmp_path: Path):
     assert (tmp_path / "custom.txt").read_bytes() == b"pdf-bytes"
 
 
-def test_backward_compatibility_v1_archive(tmp_path: Path):
+def test_rejects_unsupported_magic_versions(tmp_path: Path):
     stream = PixelCryptStream()
-    v1_archive = tmp_path / "legacy.pxc"
-    raw_data = b"Legacy PXC1.0.1 content"
-
-    # Build a valid PXC1.0.1 file with STRAT_RAW
-    with open(v1_archive, "wb") as f:
-        f.write(PixelCryptStream.MAGIC_V1)
-        f.write(struct.pack("B", PixelCryptStream.STRAT_RAW))
-        f.write(struct.pack("<I", len(raw_data)))
-        f.write(struct.pack("<I", len(raw_data)))
-        f.write(raw_data)
-
-    out_path = stream.unpack_smart(str(v1_archive), str(tmp_path / "restored.txt"))
-    assert Path(out_path).read_bytes() == raw_data
+    for old_magic in (b"PXC1.0.1", b"PXC1.0.2", b"BADMAGIC"):
+        bad_archive = tmp_path / f"{old_magic.decode('ascii')}.pxc"
+        bad_archive.write_bytes(old_magic + b"\x00\x00")
+        with pytest.raises(ValueError, match="Invalid or unsupported File Format"):
+            stream.unpack_smart(str(bad_archive), str(tmp_path / "out.txt"))
 
 
 def test_core_grid_pixel_compression_preserved(tmp_path: Path):
@@ -281,4 +273,101 @@ def test_partial_random_chunk_with_12pct_zeros_still_compresses(tmp_path: Path):
 
     src.unlink()
     assert Path(stream.unpack_smart(str(pxc))).read_bytes() == payload
+
+
+def test_chunk_crc32_detects_corruption(tmp_path: Path):
+    import random
+
+    stream = PixelCryptStream()
+    # Test both compressible (LINEAR) and high-entropy (RAW) payloads
+    for name, payload in (
+        ("pattern.bin", bytes((i * 10) % 256 for i in range(4096))),
+        ("random.bin", random.Random(99).randbytes(4096)),
+    ):
+        src = tmp_path / name
+        pxc = tmp_path / f"{name}.pxc"
+        src.write_bytes(payload)
+        stream.pack_smart(str(src), str(pxc))
+
+        # Flip one bit in the last byte of the chunk payload
+        corrupted = bytearray(pxc.read_bytes())
+        corrupted[-1] ^= 0x01
+        bad_pxc = tmp_path / f"bad_{name}.pxc"
+        bad_pxc.write_bytes(bytes(corrupted))
+
+        out_target = tmp_path / f"restored_{name}"
+        with pytest.raises(ValueError):
+            stream.unpack_smart(str(bad_pxc), str(out_target))
+        assert not out_target.exists()
+
+
+def test_chunk_crc32_mismatch_explicit_error(tmp_path: Path):
+    import random
+
+    stream = PixelCryptStream()
+    payload = random.Random(7).randbytes(4096)
+    src = tmp_path / "raw_crc.bin"
+    pxc = tmp_path / "raw_crc.pxc"
+    src.write_bytes(payload)
+    stream.pack_smart(str(src), str(pxc))
+
+    raw_bytes = bytearray(pxc.read_bytes())
+    raw_bytes[-1] ^= 0xFF  # Corrupt RAW payload so decode succeeds, triggering CRC32 check
+    pxc.write_bytes(bytes(raw_bytes))
+
+    with pytest.raises(ValueError, match="CRC32 mismatch"):
+        stream.unpack_smart(str(pxc), str(tmp_path / "out.bin"))
+    assert not (tmp_path / "out.bin").exists()
+
+
+def test_truncated_chunk_and_tampered_orig_size_rejected(tmp_path: Path):
+    stream = PixelCryptStream()
+    payload = bytes((i * 10) % 256 for i in range(4096))
+    src = tmp_path / "trunc.bin"
+    pxc = tmp_path / "trunc.pxc"
+    src.write_bytes(payload)
+    stream.pack_smart(str(src), str(pxc))
+    good_bytes = pxc.read_bytes()
+
+    # Truncated payload
+    trunc_payload = tmp_path / "trunc_payload.pxc"
+    trunc_payload.write_bytes(good_bytes[:-2])
+    with pytest.raises(ValueError, match="Truncated chunk payload"):
+        stream.unpack_smart(str(trunc_payload), str(tmp_path / "out1.bin"))
+
+    # Truncated chunk header (keep archive header + 5 bytes of 13-byte chunk header)
+    header_end = len(PixelCryptStream.MAGIC) + 2 + len(".bin")
+    trunc_hdr = tmp_path / "trunc_hdr.pxc"
+    trunc_hdr.write_bytes(good_bytes[: header_end + 5])
+    with pytest.raises(ValueError, match="Truncated chunk header"):
+        stream.unpack_smart(str(trunc_hdr), str(tmp_path / "out2.bin"))
+
+    # Tampered orig_size in chunk header -> exact-size validation error
+    tampered = bytearray(good_bytes)
+    struct.pack_into("<I", tampered, header_end + 5, len(payload) + 10)
+    tampered_pxc = tmp_path / "tampered_size.pxc"
+    tampered_pxc.write_bytes(bytes(tampered))
+    with pytest.raises(ValueError, match="size"):
+        stream.unpack_smart(str(tampered_pxc), str(tmp_path / "out3.bin"))
+
+
+def test_gray_qoi_exact_size_and_truncation_validation():
+    from pixelcrypt.qoi import GrayQOI
+
+    payload = (b"\x0a" * 100) + bytes(range(128))
+    encoded = GrayQOI.encode(payload)
+
+    # Wrong expected_size (too large or too small) must raise ValueError
+    with pytest.raises(ValueError, match="size"):
+        GrayQOI.decode(encoded, len(payload) + 5)
+    with pytest.raises(ValueError, match="size|trailing"):
+        GrayQOI.decode(encoded, len(payload) - 5)
+
+    # Truncated literal or u16 run must raise ValueError
+    with pytest.raises(ValueError, match="Truncated GrayQOI"):
+        GrayQOI.decode(bytes([GrayQOI.TAG_LITERAL]), 1)
+    with pytest.raises(ValueError, match="Truncated GrayQOI"):
+        GrayQOI.decode(bytes([GrayQOI.TAG_RUN_U16, 0x10]), 16)
+    with pytest.raises(ValueError, match="Invalid GrayQOI opcode"):
+        GrayQOI.decode(bytes([0xFE]), 1)
 

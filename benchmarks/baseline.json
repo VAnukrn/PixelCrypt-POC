@@ -3,107 +3,107 @@
   "datasets": {
     "structured_jumps": {
       "orig_bytes": 524288,
-      "pxc_bytes": 31,
+      "pxc_bytes": 35,
       "zip_bytes": 2112,
-      "pxc_ratio": 16912.5161,
+      "pxc_ratio": 14979.6571,
       "zip_ratio": 248.2424
     },
     "gradient_2d": {
       "orig_bytes": 262144,
-      "pxc_bytes": 89,
+      "pxc_bytes": 93,
       "zip_bytes": 2578,
-      "pxc_ratio": 2945.4382,
+      "pxc_ratio": 2818.7527,
       "zip_ratio": 101.685
     },
     "sparse_zeros": {
       "orig_bytes": 1048576,
-      "pxc_bytes": 983,
+      "pxc_bytes": 987,
       "zip_bytes": 2153,
-      "pxc_ratio": 1066.7101,
+      "pxc_ratio": 1062.387,
       "zip_ratio": 487.0302
     },
     "text_code": {
       "orig_bytes": 524288,
-      "pxc_bytes": 378,
+      "pxc_bytes": 382,
       "zip_bytes": 2321,
-      "pxc_ratio": 1387.0053,
+      "pxc_ratio": 1372.4817,
       "zip_ratio": 225.8888
     },
     "multibyte_structs": {
       "orig_bytes": 524288,
-      "pxc_bytes": 5154,
+      "pxc_bytes": 5158,
       "zip_bytes": 367398,
-      "pxc_ratio": 101.7245,
+      "pxc_ratio": 101.6456,
       "zip_ratio": 1.427
     },
     "high_entropy": {
       "orig_bytes": 524288,
-      "pxc_bytes": 524311,
+      "pxc_bytes": 524315,
       "zip_bytes": 524578,
-      "pxc_ratio": 1.0,
+      "pxc_ratio": 0.9999,
       "zip_ratio": 0.9994
     },
     "mixed_folder": {
       "orig_bytes": 786432,
-      "pxc_bytes": 133071,
+      "pxc_bytes": 133075,
       "zip_bytes": 134087,
-      "pxc_ratio": 5.9099,
+      "pxc_ratio": 5.9097,
       "zip_ratio": 5.8651
     },
     "small_config_json": {
       "orig_bytes": 3637,
-      "pxc_bytes": 524,
+      "pxc_bytes": 528,
       "zip_bytes": 639,
-      "pxc_ratio": 6.9408,
+      "pxc_ratio": 6.8883,
       "zip_ratio": 5.6917
     },
     "small_sensor_wave": {
       "orig_bytes": 32768,
-      "pxc_bytes": 12318,
+      "pxc_bytes": 12322,
       "zip_bytes": 19368,
-      "pxc_ratio": 2.6602,
+      "pxc_ratio": 2.6593,
       "zip_ratio": 1.6919
     },
     "small_csv_export": {
       "orig_bytes": 46118,
-      "pxc_bytes": 7391,
+      "pxc_bytes": 7395,
       "zip_bytes": 9171,
-      "pxc_ratio": 6.2398,
+      "pxc_ratio": 6.2364,
       "zip_ratio": 5.0287
     },
     "large_app_logs": {
       "orig_bytes": 3145728,
-      "pxc_bytes": 188925,
+      "pxc_bytes": 188937,
       "zip_bytes": 359275,
-      "pxc_ratio": 16.6507,
+      "pxc_ratio": 16.6496,
       "zip_ratio": 8.7558
     },
     "large_audio_pcm": {
       "orig_bytes": 2621440,
-      "pxc_bytes": 126493,
+      "pxc_bytes": 126505,
       "zip_bytes": 601841,
-      "pxc_ratio": 20.724,
+      "pxc_ratio": 20.722,
       "zip_ratio": 4.3557
     },
     "large_mixed_assets": {
       "orig_bytes": 3145728,
-      "pxc_bytes": 1050013,
+      "pxc_bytes": 1050025,
       "zip_bytes": 1056228,
       "pxc_ratio": 2.9959,
       "zip_ratio": 2.9783
     },
     "large_project_folder": {
       "orig_bytes": 3457627,
-      "pxc_bytes": 646106,
+      "pxc_bytes": 646122,
       "zip_bytes": 900560,
-      "pxc_ratio": 5.3515,
+      "pxc_ratio": 5.3514,
       "zip_ratio": 3.8394
     },
     "random_header_compressible_body": {
       "orig_bytes": 1048576,
-      "pxc_bytes": 4583,
+      "pxc_bytes": 4587,
       "zip_bytes": 8487,
-      "pxc_ratio": 228.7969,
+      "pxc_ratio": 228.5973,
       "zip_ratio": 123.5508
     }
   }

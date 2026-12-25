@@ -254,12 +254,12 @@ def _zip_unpack(src_zip: Path, dest_path: Path, is_dir: bool):
 def _inspect_pxc_strategies(pxc_path: Path) -> list[str]:
     strategies = []
     with open(pxc_path, "rb") as fin:
-        magic = fin.read(8)
+        magic = fin.read(len(PixelCryptStream.MAGIC))
         if magic == PixelCryptStream.MAGIC:
             meta = fin.read(2)
             fin.read(meta[1])
         while True:
-            header = fin.read(9)
+            header = fin.read(PixelCryptStream.CHUNK_HEADER_SIZE)
             if not header:
                 break
             flag = header[0]

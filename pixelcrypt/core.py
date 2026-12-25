@@ -16,9 +16,10 @@ from .mappings import HilbertMapper
 
 
 class PixelCryptStream:
-    MAGIC_V1 = b'PXC1.0.1'  # Legacy Version 1.0.1 (8 bytes, no metadata header)
-    MAGIC = b'PXC1.0.2'     # Version 1.0.2 (8 bytes + [is_dir(1)][ext_len(1)][ext])
+    MAGIC = b'PXC1.0.3'     # Version 1.0.3 (8 bytes + [is_dir(1)][ext_len(1)][ext] + 13B chunk headers w/ CRC32)
     CHUNK_SIZE = 1024 * 1024  # 1MB Chunks
+    CHUNK_HEADER_FMT = '<BIII'  # [Flag(1)] + [CompSize(4)] + [OrigSize(4)] + [CRC32(4)]
+    CHUNK_HEADER_SIZE = struct.calcsize(CHUNK_HEADER_FMT)
 
     STRAT_PXC_LINEAR = 0
     STRAT_PXC_HILBERT = 1
@@ -53,19 +54,17 @@ class PixelCryptStream:
 
         with open(input_pxc, 'rb') as fin:
             magic = fin.read(len(self.MAGIC))
-            if magic == self.MAGIC_V1:
-                return magic, None, ""
-            if magic == self.MAGIC:
-                meta = fin.read(2)
-                if len(meta) < 2:
-                    raise ValueError("Corrupted PXC archive header.")
-                is_dir = bool(meta[0])
-                ext_len = meta[1]
-                ext_bytes = fin.read(ext_len)
-                if len(ext_bytes) < ext_len:
-                    raise ValueError("Corrupted PXC archive extension metadata.")
-                return magic, is_dir, ext_bytes.decode('utf-8')
-            raise ValueError(f"Invalid File Format. Expected {self.MAGIC} or {self.MAGIC_V1}, got {magic}")
+            if magic != self.MAGIC:
+                raise ValueError(f"Invalid or unsupported File Format. Expected {self.MAGIC}, got {magic}")
+            meta = fin.read(2)
+            if len(meta) < 2:
+                raise ValueError("Corrupted PXC archive header.")
+            is_dir = bool(meta[0])
+            ext_len = meta[1]
+            ext_bytes = fin.read(ext_len)
+            if len(ext_bytes) < ext_len:
+                raise ValueError("Corrupted PXC archive extension metadata.")
+            return magic, is_dir, ext_bytes.decode('utf-8')
 
     def resolve_unpack_output(self, input_pxc: str, output_path: str = None):
         """Resolve the extraction target path using stored archive metadata."""
@@ -115,10 +114,18 @@ class PixelCryptStream:
     @staticmethod
     def _decode_pixel_candidate(chunk_data: bytes, expected_size: int) -> bytes:
         """Reverse optional zlib entropy pass -> GrayQOI -> stride-delta."""
+        if not chunk_data:
+            raise ValueError("Empty pixel chunk payload.")
         subflag = chunk_data[0]
         stride = max(1, subflag & 0x0F)
         is_entropy_coded = bool(subflag & 0x10)
-        tokens = zlib.decompress(chunk_data[1:]) if is_entropy_coded else chunk_data[1:]
+        if is_entropy_coded:
+            try:
+                tokens = zlib.decompress(chunk_data[1:])
+            except zlib.error as exc:
+                raise ValueError(f"Corrupted pixel token stream: {exc}") from exc
+        else:
+            tokens = chunk_data[1:]
         decoded = GrayQOI.decode(tokens, expected_size)
         return DataFilters.delta_decode(decoded, stride=stride)
 
@@ -174,16 +181,18 @@ class PixelCryptStream:
                         best_data = cand_hilbert
                         flag = self.STRAT_PXC_HILBERT
 
-                # Write Header: [Flag(1)] + [CompSize(4)] + [OrigSize(4)] + Data
-                fout.write(struct.pack('B', flag))
-                fout.write(struct.pack('<I', len(best_data)))
-                fout.write(struct.pack('<I', orig_size))
+                # Write Header: [Flag(1)] + [CompSize(4)] + [OrigSize(4)] + [CRC32(4)] + Data
+                crc32 = zlib.crc32(chunk) & 0xFFFFFFFF
+                fout.write(struct.pack(self.CHUNK_HEADER_FMT, flag, len(best_data), orig_size, crc32))
                 fout.write(best_data)
 
     def decompress_file(self, input_path, output_path):
-        with open(input_path, 'rb') as fin, open(output_path, 'wb') as fout:
-            magic = fin.read(len(self.MAGIC))
-            if magic == self.MAGIC:
+        try:
+            with open(input_path, 'rb') as fin, open(output_path, 'wb') as fout:
+                magic = fin.read(len(self.MAGIC))
+                if magic != self.MAGIC:
+                    raise ValueError(f"Invalid or unsupported File Format. Expected {self.MAGIC}, got {magic}")
+
                 meta = fin.read(2)
                 if len(meta) < 2:
                     raise ValueError("Corrupted PXC archive header.")
@@ -191,32 +200,56 @@ class PixelCryptStream:
                 ext_bytes = fin.read(ext_len)
                 if len(ext_bytes) < ext_len:
                     raise ValueError("Corrupted PXC archive extension metadata.")
-            elif magic != self.MAGIC_V1:
-                raise ValueError(f"Invalid File Format. Expected {self.MAGIC} or {self.MAGIC_V1}, got {magic}")
 
-            while True:
-                header = fin.read(9)
-                if not header: break
+                chunk_idx = 0
+                while True:
+                    header = fin.read(self.CHUNK_HEADER_SIZE)
+                    if not header:
+                        break
+                    if len(header) < self.CHUNK_HEADER_SIZE:
+                        raise ValueError(
+                            f"Truncated chunk header at chunk {chunk_idx}: expected {self.CHUNK_HEADER_SIZE} bytes, got {len(header)}."
+                        )
 
-                flag = header[0]
-                comp_size = struct.unpack('<I', header[1:5])[0]
-                orig_size = struct.unpack('<I', header[5:9])[0]
-                chunk_data = fin.read(comp_size)
+                    flag, comp_size, orig_size, expected_crc = struct.unpack(self.CHUNK_HEADER_FMT, header)
+                    chunk_data = fin.read(comp_size)
+                    if len(chunk_data) != comp_size:
+                        raise ValueError(
+                            f"Truncated chunk payload at chunk {chunk_idx}: expected {comp_size} bytes, got {len(chunk_data)}."
+                        )
 
-                if flag == self.STRAT_PXC_LINEAR:
-                    output_chunk = self._decode_pixel_candidate(chunk_data, orig_size)
+                    if flag == self.STRAT_PXC_LINEAR:
+                        output_chunk = self._decode_pixel_candidate(chunk_data, orig_size)
+                    elif flag == self.STRAT_PXC_HILBERT:
+                        unfiltered = self._decode_pixel_candidate(chunk_data, orig_size)
+                        output_chunk = HilbertMapper.undo(unfiltered, orig_size)
+                    elif flag == self.STRAT_LZMA:
+                        try:
+                            output_chunk = lzma.decompress(chunk_data)
+                        except lzma.LZMAError as exc:
+                            raise ValueError(f"Corrupted LZMA chunk {chunk_idx}: {exc}") from exc
+                    elif flag == self.STRAT_RAW:
+                        output_chunk = chunk_data
+                    else:
+                        raise ValueError(f"Unknown chunk strategy flag {flag} at chunk {chunk_idx}.")
 
-                elif flag == self.STRAT_PXC_HILBERT:
-                    unfiltered = self._decode_pixel_candidate(chunk_data, orig_size)
-                    output_chunk = HilbertMapper.undo(unfiltered, orig_size)
+                    if len(output_chunk) != orig_size:
+                        raise ValueError(
+                            f"Chunk {chunk_idx} size mismatch: expected {orig_size} bytes, got {len(output_chunk)}."
+                        )
 
-                elif flag == self.STRAT_LZMA:
-                    output_chunk = lzma.decompress(chunk_data)
+                    actual_crc = zlib.crc32(output_chunk) & 0xFFFFFFFF
+                    if actual_crc != expected_crc:
+                        raise ValueError(
+                            f"Chunk {chunk_idx} CRC32 mismatch: expected 0x{expected_crc:08X}, got 0x{actual_crc:08X}."
+                        )
 
-                elif flag == self.STRAT_RAW:
-                    output_chunk = chunk_data
-
-                fout.write(output_chunk)
+                    fout.write(output_chunk)
+                    chunk_idx += 1
+        except Exception:
+            if os.path.isfile(output_path):
+                os.remove(output_path)
+            raise
 
     @staticmethod
     def _safe_extract_tar(tar_path: str, dest_dir: str):
@@ -260,16 +293,13 @@ class PixelCryptStream:
         return resolved_out
 
     def unpack_smart(self, input_pxc, output_path=None) -> str:
-        resolved_out, magic, is_dir, _ = self.resolve_unpack_output(input_pxc, output_path)
+        resolved_out, _, is_dir, _ = self.resolve_unpack_output(input_pxc, output_path)
 
         fd, temp_tar = tempfile.mkstemp(suffix=".pxc.temp.tar")
         os.close(fd)
         try:
             print("Decompressing PXC stream...")
             self.decompress_file(input_pxc, temp_tar)
-
-            if magic == self.MAGIC_V1:
-                is_dir = tarfile.is_tarfile(temp_tar)
 
             if is_dir:
                 if os.path.isfile(resolved_out):

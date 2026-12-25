@@ -9,7 +9,7 @@ from .core import PixelCryptStream
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PixelCrypt v1.0.2 - Engine")
+    parser = argparse.ArgumentParser(description="PixelCrypt v1.0.3 - Engine")
     subparsers = parser.add_subparsers(dest='command', required=True)
 
     c_parser = subparsers.add_parser('pack', help='Compress a file or folder')
