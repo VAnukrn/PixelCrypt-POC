@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 VAnukrn
 
+import threading
 import numpy as np
 
 
 class HilbertMapper:
     _INDEX_CACHE: dict[int, np.ndarray] = {}
+    _CACHE_LOCK = threading.Lock()
 
     @classmethod
     def _next_power_of_two_side(cls, n: int) -> int:
@@ -72,5 +74,10 @@ class HilbertMapper:
 
         indices = y * side + x
         if side <= 1024:
-            cls._INDEX_CACHE[side] = indices
+            indices.setflags(write=False)
+            with cls._CACHE_LOCK:
+                cached = cls._INDEX_CACHE.get(side)
+                if cached is not None:
+                    return cached
+                cls._INDEX_CACHE[side] = indices
         return indices

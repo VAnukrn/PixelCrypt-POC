@@ -371,3 +371,76 @@ def test_gray_qoi_exact_size_and_truncation_validation():
     with pytest.raises(ValueError, match="Invalid GrayQOI opcode"):
         GrayQOI.decode(bytes([0xFE]), 1)
 
+
+def test_multithreaded_matches_single_threaded_bit_for_bit(tmp_path: Path):
+    import random
+
+    stream = PixelCryptStream()
+    chunk = PixelCryptStream.CHUNK_SIZE
+    rng = random.Random(42)
+
+    chunk0 = bytes((i % 256) for i in range(chunk))  # Linear gradient
+    chunk1 = bytes(rng.getrandbits(8) for _ in range(chunk))  # High entropy RAW
+    chunk2 = (b'{"id": 123, "status": "ok", "msg": "hello world"}\n' * ((chunk // 50) + 1))[:chunk]
+    chunk3 = (b"\x7f" * 50000) + bytes((i * 7) % 256 for i in range(150000))
+    payload = chunk0 + chunk1 + chunk2 + chunk3
+
+    src = tmp_path / "multi.bin"
+    src.write_bytes(payload)
+
+    pxc_1 = tmp_path / "multi_w1.pxc"
+    pxc_4 = tmp_path / "multi_w4.pxc"
+    stream.compress_file(str(src), str(pxc_1), workers=1)
+    stream.compress_file(str(src), str(pxc_4), workers=4)
+
+    assert pxc_1.read_bytes() == pxc_4.read_bytes()
+
+    out_1 = tmp_path / "out_w1.bin"
+    out_4 = tmp_path / "out_w4.bin"
+    stream.decompress_file(str(pxc_4), str(out_1), workers=1)
+    stream.decompress_file(str(pxc_4), str(out_4), workers=4)
+
+    assert out_1.read_bytes() == payload
+    assert out_4.read_bytes() == payload
+
+    with pytest.raises(ValueError, match="workers"):
+        stream.compress_file(str(src), str(tmp_path / "bad.pxc"), workers=0)
+
+
+def test_multithreaded_decompress_error_cleans_up_output(tmp_path: Path):
+    stream = PixelCryptStream()
+    payload = bytes((i * 13) % 256 for i in range(PixelCryptStream.CHUNK_SIZE * 2 + 4096))
+    src = tmp_path / "mt_err.bin"
+    pxc = tmp_path / "mt_err.pxc"
+    out = tmp_path / "mt_err_out.bin"
+    src.write_bytes(payload)
+    stream.compress_file(str(src), str(pxc), workers=4)
+
+    # Tamper CRC32 in the first chunk header so worker threads catch mismatch cleanly
+    raw = bytearray(pxc.read_bytes())
+    hdr_start = len(PixelCryptStream.MAGIC) + 2 + len(".bin")
+    raw[hdr_start + 9] ^= 0x01  # Flip bit inside first chunk CRC32
+    pxc.write_bytes(bytes(raw))
+
+    with pytest.raises(ValueError, match="CRC32 mismatch"):
+        stream.decompress_file(str(pxc), str(out), workers=4)
+    assert not out.exists()
+
+
+def test_hilbert_mapper_thread_safety():
+    from concurrent.futures import ThreadPoolExecutor
+    from pixelcrypt.mappings import HilbertMapper
+
+    sizes = [1000, 4000, 20000, 70000]
+    inputs = [bytes((i * 17 + s) % 256 for i in range(s)) for s in sizes]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [
+            pool.submit(
+                lambda b: HilbertMapper.undo(HilbertMapper.apply(b), len(b)) == b,
+                data,
+            )
+            for data in inputs * 3
+        ]
+        assert all(f.result() for f in futures)
+

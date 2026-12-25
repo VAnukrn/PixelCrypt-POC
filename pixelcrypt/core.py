@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 VAnukrn
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
 import struct
@@ -129,7 +131,149 @@ class PixelCryptStream:
         decoded = GrayQOI.decode(tokens, expected_size)
         return DataFilters.delta_decode(decoded, stride=stride)
 
-    def compress_file(self, input_path, output_path, is_dir=False, orig_ext=None):
+    def _compress_chunk(self, chunk: bytes) -> tuple[int, bytes, int, int]:
+        """Compress a single chunk and compute its CRC32 checksum."""
+        orig_size = len(chunk)
+        entropy = self._calculate_entropy(chunk)
+        best_stride = DataFilters.choose_best_stride(chunk)
+        linear_delta = DataFilters.delta_encode(chunk, stride=best_stride)
+
+        if entropy > 7.85 and self._calculate_entropy(linear_delta) > 7.85:
+            best_data = chunk
+            flag = self.STRAT_RAW
+        else:
+            # Candidate 1: PXC Linear (Stride-Delta + GrayQOI + optional entropy pass)
+            cand_linear = self._encode_pixel_candidate(chunk, stride=best_stride, delta=linear_delta)
+
+            # Candidate 2: PXC Hilbert (2D Hilbert curve BEFORE Delta + GrayQOI + optional entropy pass)
+            mapped = HilbertMapper.apply(chunk)
+            hilbert_stride = DataFilters.choose_best_stride(mapped)
+            cand_hilbert = self._encode_pixel_candidate(mapped, stride=hilbert_stride)
+
+            # Candidate 3: LZMA fallback
+            cand_lzma = lzma.compress(chunk, preset=1)
+
+            # Pick Winner (prefer grid/pixel strategies on ties)
+            best_data = chunk
+            flag = self.STRAT_RAW
+
+            if len(cand_lzma) < len(best_data):
+                best_data = cand_lzma
+                flag = self.STRAT_LZMA
+
+            if len(cand_linear) <= len(best_data):
+                best_data = cand_linear
+                flag = self.STRAT_PXC_LINEAR
+
+            if len(cand_hilbert) <= len(best_data):
+                best_data = cand_hilbert
+                flag = self.STRAT_PXC_HILBERT
+
+        crc32 = zlib.crc32(chunk) & 0xFFFFFFFF
+        return flag, best_data, orig_size, crc32
+
+    def _decompress_chunk(self, item: tuple[int, int, bytes, int, int]) -> bytes:
+        """Decode a single chunk payload and validate its exact size and CRC32."""
+        chunk_idx, flag, chunk_data, orig_size, expected_crc = item
+        if flag == self.STRAT_PXC_LINEAR:
+            output_chunk = self._decode_pixel_candidate(chunk_data, orig_size)
+        elif flag == self.STRAT_PXC_HILBERT:
+            unfiltered = self._decode_pixel_candidate(chunk_data, orig_size)
+            output_chunk = HilbertMapper.undo(unfiltered, orig_size)
+        elif flag == self.STRAT_LZMA:
+            try:
+                output_chunk = lzma.decompress(chunk_data)
+            except lzma.LZMAError as exc:
+                raise ValueError(f"Corrupted LZMA chunk {chunk_idx}: {exc}") from exc
+        elif flag == self.STRAT_RAW:
+            output_chunk = chunk_data
+        else:
+            raise ValueError(f"Unknown chunk strategy flag {flag} at chunk {chunk_idx}.")
+
+        if len(output_chunk) != orig_size:
+            raise ValueError(
+                f"Chunk {chunk_idx} size mismatch: expected {orig_size} bytes, got {len(output_chunk)}."
+            )
+
+        actual_crc = zlib.crc32(output_chunk) & 0xFFFFFFFF
+        if actual_crc != expected_crc:
+            raise ValueError(
+                f"Chunk {chunk_idx} CRC32 mismatch: expected 0x{expected_crc:08X}, got 0x{actual_crc:08X}."
+            )
+        return output_chunk
+
+    @staticmethod
+    def _default_workers() -> int:
+        return min(os.cpu_count() or 1, 8)
+
+    @classmethod
+    def _resolve_workers(cls, workers: int = None) -> int:
+        if workers is None:
+            return cls._default_workers()
+        if workers < 1:
+            raise ValueError(f"workers must be >= 1, got {workers}")
+        return workers
+
+    @staticmethod
+    def _process_items_ordered(items, worker_fn, write_fn, max_workers: int):
+        """Process independent items in a bounded thread pool while writing results in exact order."""
+        first = next(items, None)
+        if first is None:
+            return
+
+        if max_workers <= 1:
+            write_fn(worker_fn(first))
+            for item in items:
+                write_fn(worker_fn(item))
+            return
+
+        second = next(items, None)
+        if second is None:
+            write_fn(worker_fn(first))
+            return
+
+        max_in_flight = max_workers * 2
+        pending = deque()
+        executor = ThreadPoolExecutor(max_workers=max_workers)
+        try:
+            pending.append(executor.submit(worker_fn, first))
+            pending.append(executor.submit(worker_fn, second))
+            for item in items:
+                pending.append(executor.submit(worker_fn, item))
+                if len(pending) >= max_in_flight:
+                    write_fn(pending.popleft().result())
+            while pending:
+                write_fn(pending.popleft().result())
+        except Exception:
+            executor.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            executor.shutdown(wait=True)
+
+    def _iter_compressed_chunks(self, fin):
+        """Yield parsed (chunk_idx, flag, chunk_data, orig_size, expected_crc) tuples from an open stream."""
+        chunk_idx = 0
+        while True:
+            header = fin.read(self.CHUNK_HEADER_SIZE)
+            if not header:
+                break
+            if len(header) < self.CHUNK_HEADER_SIZE:
+                raise ValueError(
+                    f"Truncated chunk header at chunk {chunk_idx}: expected {self.CHUNK_HEADER_SIZE} bytes, got {len(header)}."
+                )
+
+            flag, comp_size, orig_size, expected_crc = struct.unpack(self.CHUNK_HEADER_FMT, header)
+            chunk_data = fin.read(comp_size)
+            if len(chunk_data) != comp_size:
+                raise ValueError(
+                    f"Truncated chunk payload at chunk {chunk_idx}: expected {comp_size} bytes, got {len(chunk_data)}."
+                )
+
+            yield (chunk_idx, flag, chunk_data, orig_size, expected_crc)
+            chunk_idx += 1
+
+    def compress_file(self, input_path, output_path, is_dir=False, orig_ext=None, workers: int = None):
+        max_workers = self._resolve_workers(workers)
         if orig_ext is None:
             orig_ext = "" if is_dir else os.path.splitext(input_path)[1]
         ext_bytes = orig_ext.encode('utf-8')
@@ -141,52 +285,16 @@ class PixelCryptStream:
             fout.write(struct.pack('BB', 1 if is_dir else 0, len(ext_bytes)))
             fout.write(ext_bytes)
 
-            while True:
-                chunk = fin.read(self.CHUNK_SIZE)
-                if not chunk: break
-
-                orig_size = len(chunk)
-                entropy = self._calculate_entropy(chunk)
-                best_stride = DataFilters.choose_best_stride(chunk)
-                linear_delta = DataFilters.delta_encode(chunk, stride=best_stride)
-
-                if entropy > 7.85 and self._calculate_entropy(linear_delta) > 7.85:
-                    best_data = chunk
-                    flag = self.STRAT_RAW
-                else:
-                    # Candidate 1: PXC Linear (Stride-Delta + GrayQOI + optional entropy pass)
-                    cand_linear = self._encode_pixel_candidate(chunk, stride=best_stride, delta=linear_delta)
-
-                    # Candidate 2: PXC Hilbert (2D Hilbert curve BEFORE Delta + GrayQOI + optional entropy pass)
-                    mapped = HilbertMapper.apply(chunk)
-                    hilbert_stride = DataFilters.choose_best_stride(mapped)
-                    cand_hilbert = self._encode_pixel_candidate(mapped, stride=hilbert_stride)
-
-                    # Candidate 3: LZMA fallback
-                    cand_lzma = lzma.compress(chunk, preset=1)
-
-                    # Pick Winner (prefer grid/pixel strategies on ties)
-                    best_data = chunk
-                    flag = self.STRAT_RAW
-
-                    if len(cand_lzma) < len(best_data):
-                        best_data = cand_lzma
-                        flag = self.STRAT_LZMA
-
-                    if len(cand_linear) <= len(best_data):
-                        best_data = cand_linear
-                        flag = self.STRAT_PXC_LINEAR
-
-                    if len(cand_hilbert) <= len(best_data):
-                        best_data = cand_hilbert
-                        flag = self.STRAT_PXC_HILBERT
-
-                # Write Header: [Flag(1)] + [CompSize(4)] + [OrigSize(4)] + [CRC32(4)] + Data
-                crc32 = zlib.crc32(chunk) & 0xFFFFFFFF
+            def write_chunk(compressed_result):
+                flag, best_data, orig_size, crc32 = compressed_result
                 fout.write(struct.pack(self.CHUNK_HEADER_FMT, flag, len(best_data), orig_size, crc32))
                 fout.write(best_data)
 
-    def decompress_file(self, input_path, output_path):
+            raw_chunks = iter(lambda: fin.read(self.CHUNK_SIZE), b"")
+            self._process_items_ordered(raw_chunks, self._compress_chunk, write_chunk, max_workers)
+
+    def decompress_file(self, input_path, output_path, workers: int = None):
+        max_workers = self._resolve_workers(workers)
         try:
             with open(input_path, 'rb') as fin, open(output_path, 'wb') as fout:
                 magic = fin.read(len(self.MAGIC))
@@ -201,51 +309,8 @@ class PixelCryptStream:
                 if len(ext_bytes) < ext_len:
                     raise ValueError("Corrupted PXC archive extension metadata.")
 
-                chunk_idx = 0
-                while True:
-                    header = fin.read(self.CHUNK_HEADER_SIZE)
-                    if not header:
-                        break
-                    if len(header) < self.CHUNK_HEADER_SIZE:
-                        raise ValueError(
-                            f"Truncated chunk header at chunk {chunk_idx}: expected {self.CHUNK_HEADER_SIZE} bytes, got {len(header)}."
-                        )
-
-                    flag, comp_size, orig_size, expected_crc = struct.unpack(self.CHUNK_HEADER_FMT, header)
-                    chunk_data = fin.read(comp_size)
-                    if len(chunk_data) != comp_size:
-                        raise ValueError(
-                            f"Truncated chunk payload at chunk {chunk_idx}: expected {comp_size} bytes, got {len(chunk_data)}."
-                        )
-
-                    if flag == self.STRAT_PXC_LINEAR:
-                        output_chunk = self._decode_pixel_candidate(chunk_data, orig_size)
-                    elif flag == self.STRAT_PXC_HILBERT:
-                        unfiltered = self._decode_pixel_candidate(chunk_data, orig_size)
-                        output_chunk = HilbertMapper.undo(unfiltered, orig_size)
-                    elif flag == self.STRAT_LZMA:
-                        try:
-                            output_chunk = lzma.decompress(chunk_data)
-                        except lzma.LZMAError as exc:
-                            raise ValueError(f"Corrupted LZMA chunk {chunk_idx}: {exc}") from exc
-                    elif flag == self.STRAT_RAW:
-                        output_chunk = chunk_data
-                    else:
-                        raise ValueError(f"Unknown chunk strategy flag {flag} at chunk {chunk_idx}.")
-
-                    if len(output_chunk) != orig_size:
-                        raise ValueError(
-                            f"Chunk {chunk_idx} size mismatch: expected {orig_size} bytes, got {len(output_chunk)}."
-                        )
-
-                    actual_crc = zlib.crc32(output_chunk) & 0xFFFFFFFF
-                    if actual_crc != expected_crc:
-                        raise ValueError(
-                            f"Chunk {chunk_idx} CRC32 mismatch: expected 0x{expected_crc:08X}, got 0x{actual_crc:08X}."
-                        )
-
-                    fout.write(output_chunk)
-                    chunk_idx += 1
+                parsed_chunks = self._iter_compressed_chunks(fin)
+                self._process_items_ordered(parsed_chunks, self._decompress_chunk, fout.write, max_workers)
         except Exception:
             if os.path.isfile(output_path):
                 os.remove(output_path)
